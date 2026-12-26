@@ -9,8 +9,9 @@ import { gerarArquivo } from './saida.js';
 import * as guarda from './guarda.js';
 import * as lente from './lente.js';
 import * as aparelho from './aparelho.js';
+import * as envio from './envio.js';
 
-export let estado = { pronta: false, tela: 'inicio', rotas: [], aberta: null, ajustes: { veiculo: '', distancia: 15 }, codigo: '', rota: null, situacao: 'procurando', pontos: [], ponto: null, lugar: null, mapa: null, ultima: 0, aviso: '', erroCamera: '', erroGps: '' };
+export let estado = { pronta: false, tela: 'inicio', rotas: [], aberta: null, ajustes: { veiculo: '', distancia: 15 }, codigo: '', rota: null, situacao: 'procurando', pontos: [], ponto: null, lugar: null, mapa: null, ultima: 0, aviso: '', erroCamera: '', erroGps: '', envio: envio.situacao };
 const ouvintes = new Set();
 export const observar = f => { ouvintes.add(f); return () => ouvintes.delete(f); };
 export const mudar = p => { estado = { ...estado, ...p }; ouvintes.forEach(f => f()); };
@@ -29,16 +30,22 @@ export async function preparar() {
   cofre = await guarda.lerItem('aparelho');
   if (!cofre) { cofre = { id: novoCodigo().slice(0, 4), ...(await novoCofre()) }; await guarda.gravarItem('aparelho', cofre); }
   const ajustes = { ...estado.ajustes, ...(await guarda.lerItem('ajustes')) };
+  // O envio para a central só olha: se ele falhar ao abrir, o app segue como se não houvesse central.
+  await envio.preparar(cofre, { mudou: e => mudar({ envio: e }), rotaMudou: () => { if (estado.tela === 'inicio') recarregar(); }, olhando: () => (estado.tela === 'captura' && estado.rota ? { ponto: estado.ponto, bateria: estado.aparelho ? estado.aparelho.bateria : undefined, rota: estado.rota.id, total: estado.rota.total, metros: Math.round(estado.rota.metros || 0) } : null) }).catch(e => console.warn('envio:', e));
   let rotas = await guarda.listarRotas();
-  for (const r of rotas.filter(x => x.aberta)) if (r.simulada || Date.now() - new Date(r.fim).getTime() > RETOMAR || !r.total) await (r.total ? guarda.mudarRota(r.id, { aberta: false }) : guarda.apagarRota(r.id));
+  for (const r of rotas.filter(x => x.aberta)) if (r.simulada || Date.now() - new Date(r.fim).getTime() > RETOMAR || !r.total) await (r.total ? guarda.mudarRota(r.id, { aberta: false }) : descartar(r));
   rotas = await guarda.listarRotas();
   mudar({ pronta: true, ajustes, codigo: cofre.codigo, rotas, aberta: rotas.find(r => r.aberta && !r.simulada) || null });
+  envio.acordar();
 }
+// Apaga do celular e, se a central já sabia da rota, deixa anotado para avisar que ela acabou.
+async function descartar(r) { await envio.esquecer(r).catch(() => {}); await guarda.apagarRota(r.id); }
+export const ligarCentral = codigo => envio.ligar(codigo, estado.ajustes.veiculo.trim());
 const recarregar = async () => { const rotas = await guarda.listarRotas(); mudar({ rotas, aberta: rotas.find(r => r.aberta && !r.simulada) || null }); };
 export function ajustar(p) { const ajustes = { ...estado.ajustes, ...p }; mudar({ ajustes }); guarda.gravarItem('ajustes', ajustes); }
-export async function fecharAberta() { if (estado.aberta) await guarda.mudarRota(estado.aberta.id, { aberta: false }); await recarregar(); }
+export async function fecharAberta() { if (estado.aberta) await guarda.mudarRota(estado.aberta.id, { aberta: false }); await recarregar(); envio.acordar(); }
 export const gerar = (rota, aoAndar) => gerarArquivo(rota, cofre.chave, aoAndar);
-export async function apagar(id) { await guarda.apagarRota(id); await recarregar(); }
+export async function apagar(id) { const r = estado.rotas.find(x => x.id === id); if (r) await descartar(r); else await guarda.apagarRota(id); await recarregar(); envio.acordar(); }
 export async function exportada(id) { await guarda.mudarRota(id, { exportadaEm: horaLocal() }); await recarregar(); }
 
 // ---------- Câmera e GPS ----------
@@ -158,6 +165,7 @@ export async function comecar(continuar) {
   if (continuar) for (let n = Math.max(1, rota.total - 200); n <= rota.total; n++) { const f = await guarda.umaFoto(rota.id, n); if (f && Number.isFinite(f.lat)) pontos.push({ lat: f.lat, lng: f.lng }); }
   mudar({ rota, pontos, fim: false });
   if (teste) teste.andar();
+  envio.acordar(); envio.mandarPosicao();
 }
 
 // A imagem é tirada na hora. Trancar e gravar vêm em seguida, uma foto por vez e em ordem.
@@ -179,6 +187,7 @@ async function gravar(jpeg, l, em, metros) {
   const rota = await guarda.guardarFoto({ rota: r.id, n, em, ...meta, dados: dados.buffer }, metros);
   mudar({ rota, ultima: Date.now(), pontos: l ? [...estado.pontos, { lat: l.lat, lng: l.lng }] : estado.pontos });
   if (n >= REGRA.fotos) await trocarDeRota();
+  envio.chegou(); // a foto já está guardada: daqui em diante o envio corre por fora e não segura a próxima
 }
 // Rota cheia: fecha esta e segue em outra, sem parar de fotografar.
 async function trocarDeRota() {
@@ -196,7 +205,8 @@ export async function sair() {
   teste = null; cena = null;
   lente.desligar(); aparelho.manterAcesa(false); aparelho.escurecer(false);
   const { rota } = estado;
-  if (rota) await (rota.total ? guarda.mudarRota(rota.id, { aberta: false }) : guarda.apagarRota(rota.id));
+  if (rota) await (rota.total ? guarda.mudarRota(rota.id, { aberta: false }) : descartar(rota));
   await recarregar();
   mudar({ tela: 'inicio', rota: null, recente: rota && rota.total ? rota.id : null });
+  envio.acordar();
 }

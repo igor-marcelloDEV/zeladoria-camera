@@ -1,7 +1,8 @@
 // Só na versão de navegador: guarda o app no celular para abrir sem internet.
 // A lista e a versão são preenchidas por ferramentas/montar-camera.mjs.
-const VERSAO = 'camera-e546a40bc591', ARQUIVOS = [
+const VERSAO = 'camera-3028d12d4c7f', ARQUIVOS = [
  "./",
+ "config.js",
  "css/camera.css",
  "fontes/barlow-400.woff2",
  "fontes/barlow-600.woff2",
@@ -36,7 +37,9 @@ const VERSAO = 'camera-e546a40bc591', ARQUIVOS = [
  "js/comum/exif.js",
  "js/comum/geo.js",
  "js/comum/zip.js",
+ "js/convite.js",
  "js/desenho.js",
+ "js/envio.js",
  "js/guarda.js",
  "js/lente.js",
  "js/mapa.js",
@@ -46,12 +49,14 @@ const VERSAO = 'camera-e546a40bc591', ARQUIVOS = [
  "manifest.webmanifest",
  "mapas/lista.json",
  "mapas/varzea-grande-mt.json",
+ "servidor.json",
  "vendor/preact-htm.js"
 ];
 self.addEventListener('install', e => e.waitUntil(caches.open(VERSAO).then(c => c.addAll(ARQUIVOS)).then(() => self.skipWaiting())));
 self.addEventListener('activate', e => e.waitUntil(caches.keys().then(l => Promise.all(l.filter(k => k !== VERSAO).map(k => caches.delete(k)))).then(() => self.clients.claim())));
 self.addEventListener('fetch', e => {
   const u = new URL(e.request.url);
+  // O que vai para a central (outro endereço) passa direto para a rede: nada disso é guardado nem respondido daqui.
   if (e.request.method !== 'GET' || u.origin !== location.origin) return;
   e.respondWith(caches.match(e.request, { ignoreSearch: true }).then(r => r || fetch(e.request).then(n => {
     // Mapas de outras cidades entram na memória na primeira vez que são usados.

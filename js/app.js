@@ -4,6 +4,8 @@ import { nomeCompleto } from './cidades.js';
 import { desenhar } from './mapa.js';
 import * as R from './rota.js';
 import * as aparelho from './aparelho.js';
+import { frase } from './envio.js';
+import { codigoDoEndereco } from './convite.js';
 
 const TRACOS = {
   camera: 'M4 8h3l2-3h6l2 3h3a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1ZM12 17a4 4 0 1 0 0-8 4 4 0 0 0 0 8Z',
@@ -31,7 +33,7 @@ async function copiar(texto) {
 }
 
 // ---------- Tela de início ----------
-function Rota({ r, codigo, destaque }) {
+function Rota({ r, codigo, destaque, central }) {
   const [andamento, setAndamento] = useState(null), [pronto, setPronto] = useState(null), [erro, setErro] = useState(''), [confirma, setConfirma] = useState(false);
   const gerar = async () => {
     setErro(''); setPronto(null); setAndamento(0);
@@ -41,13 +43,13 @@ function Rota({ r, codigo, destaque }) {
   };
   return html`<li class=${destaque ? 'rota nova' : 'rota'}>
     <h3>${quando(r.inicio)}${r.veiculo ? `, ${r.veiculo}` : ''}</h3>
-    <p>${plural(r.total, 'foto', 'fotos')} em ${km(r.metros)}, ${mega(r.bytes)}${r.simulada ? '. Rota de teste' : ''}${r.exportadaEm && !pronto ? `. Arquivo gerado em ${quando(r.exportadaEm)}` : ''}</p>
+    <p>${plural(r.total, 'foto', 'fotos')} em ${km(r.metros)}, ${mega(r.bytes)}${r.simulada ? '. Rota de teste' : ''}${r.enviada && !(r.naCentral < r.total) ? '. Já está na central' : r.enviada ? `. Na central: ${r.naCentral} de ${r.total}` : central && r.enviadas ? `. Na central: ${Math.max(0, r.enviadas - (r.puladas || []).length)} de ${r.total}` : ''}${r.exportadaEm && !pronto ? `. Arquivo gerado em ${quando(r.exportadaEm)}` : ''}</p>
     ${andamento !== null && html`<div class="progresso" role="progressbar" aria-label="Gerando o arquivo" aria-valuemin="0" aria-valuemax="100" aria-valuenow=${Math.round(andamento * 100)}><i style=${{ width: `${Math.round(andamento * 100)}%` }}></i></div>`}
     ${erro && html`<p class="ruim" role="alert">${erro}</p>`}
     ${pronto && html`<div class="pronto" role="status"><p><strong>Arquivo pronto</strong> na ${pronto.onde}: <span class="nome">${pronto.nome}</span></p>
       ${pronto.faltam > 0 && html`<p class="ruim">${plural(pronto.faltam, 'foto não abriu e ficou', 'fotos não abriram e ficaram')} de fora.</p>`}
       <ol><li>Na central, toque em <strong>Trazer arquivo da rota</strong>.</li><li>Escolha este arquivo.</li><li>Digite o código <strong class="codigo">${codigo}</strong>. Ela só pede na primeira vez.</li></ol></div>`}
-    ${confirma ? html`<div class="confirma"><p>${r.exportadaEm ? 'Apagar esta rota do celular?' : 'Esta rota ainda não virou arquivo. Se apagar, as fotos se perdem.'}</p>
+    ${confirma ? html`<div class="confirma"><p>${r.enviada && r.naCentral < r.total ? `A central só recebeu ${r.naCentral} de ${plural(r.total, 'foto', 'fotos')} desta rota. Gere o arquivo antes de apagar, ou as outras se perdem.` : r.enviada ? 'Esta rota já está na central. Apagar do celular?' : r.exportadaEm ? 'Apagar esta rota do celular?' : 'Esta rota ainda não virou arquivo. Se apagar, as fotos se perdem.'}</p>
         <button type="button" class="bt ruim" onClick=${() => R.apagar(r.id)}>Apagar as fotos</button><button type="button" class="bt" onClick=${() => setConfirma(false)}>Manter</button></div>`
     : html`<div class="lado">
         <button type="button" class=${r.exportadaEm ? 'bt' : 'bt forte'} disabled=${andamento !== null} onClick=${gerar}><${Icone} n="baixar" />${andamento !== null ? 'Gerando…' : r.exportadaEm ? 'Gerar de novo' : 'Gerar arquivo'}</button>
@@ -57,6 +59,41 @@ function Rota({ r, codigo, destaque }) {
   </li>`;
 }
 
+// Ligação com a central: o código que a central mostra liga este celular ao órgão. Depois disso as rotas sobem sozinhas.
+// O código lido do QR só preenche o campo: quem está com o celular confirma no botão. Sai do endereço logo, para não ser usado de novo ao recarregar.
+function lerEndereco() {
+  const c = codigoDoEndereco(location.hash);
+  if (c) history.replaceState(null, '', location.pathname + location.search);
+  return c;
+}
+function Central({ s }) {
+  const [doQr, setDoQr] = useState(''), caixa = useRef(null);
+  useLayoutEffect(() => {
+    const ler = () => { const c = lerEndereco(); if (c) { setDoQr(c); setCodigo(c); setErro(''); requestAnimationFrame(() => caixa.current && caixa.current.scrollIntoView({ block: 'center' })); } };
+    ler(); window.addEventListener('hashchange', ler);
+    return () => window.removeEventListener('hashchange', ler);
+  }, []);
+  const [codigo, setCodigo] = useState(''), [erro, setErro] = useState(''), [ligando, setLigando] = useState(false);
+  const ligar = async () => {
+    setErro(''); setLigando(true);
+    const motivo = await R.ligarCentral(codigo);
+    setLigando(false); setErro(motivo); if (!motivo) setCodigo('');
+  };
+  const parou = s.revogado || s.perdida, situacao = frase(s);
+  return html`<section class="central" ref=${caixa}><h2>Central</h2>
+    ${!s.configurado ? html`<p>O envio automático ainda não foi configurado neste app. Por enquanto, cada rota vai para a central pelo arquivo.</p>` : html`
+      ${s.ligado && html`<div class=${parou ? 'ligacao parou' : s.falha || s.recusou ? 'ligacao espera' : 'ligacao'} role="status"><span>Ligado a <strong>${s.orgao}</strong></span><strong class="envio">${situacao}</strong></div>`}
+      ${s.ligado && !parou && html`<p>As fotos sobem sozinhas, ainda trancadas, enquanto o veículo anda. Sem internet, ficam guardadas aqui e sobem quando o sinal voltar.</p>`}
+      ${parou && html`<p>As fotos continuam guardadas neste celular e ainda saem pelo arquivo. Para voltar a enviar sozinho, peça um código novo à central.</p>`}
+      ${doQr && s.ligado && !parou && !ligando && codigo && html`<p role="status">Este celular já está ligado. O código do QR não foi usado.</p>`}
+      ${doQr && codigo === doQr && (!s.ligado || parou) && html`<p class="lido" role="status"><strong>QR code lido.</strong> Toque em “Ligar à central” para confirmar.</p>`}
+      ${!s.ligado && !doQr && html`<p>Para as rotas subirem sozinhas, aponte a câmera do celular para o QR code da central, ou digite aqui o código que ela mostra. Ele vale por 30 minutos.</p>`}
+      ${(!s.ligado || parou) && html`<label class="campo"><span>Código da central</span><input type="text" class="codigo" maxlength="12" autocomplete="off" autocapitalize="characters" spellcheck=${false} placeholder="Ex.: K7QF2MXA" value=${codigo} onInput=${x => setCodigo(x.target.value)} onKeyDown=${x => { if (x.key === 'Enter' && !ligando) ligar(); }} /></label>
+        ${erro && html`<p class="ruim" role="alert">${erro}</p>`}
+        <button type="button" class="bt forte" disabled=${ligando} onClick=${ligar}>${ligando ? 'Ligando…' : 'Ligar à central'}</button>`}`}
+  </section>`;
+}
+
 function Inicio({ e }) {
   const { veiculo, distancia } = e.ajustes, guardadas = e.rotas.filter(r => !r.aberta);
   return html`<div class="inicio">
@@ -64,7 +101,7 @@ function Inicio({ e }) {
     <main>
       <section class="comecar">
         <h1>Fotografe as ruas com o veículo andando</h1>
-        <p>Prenda o celular deitado no para-brisa. O app fotografa sozinho, espera quando o veículo para e não usa internet.</p>
+        <p>Prenda o celular deitado no para-brisa. O app fotografa sozinho, espera quando o veículo para e ${e.envio.configurado ? 'funciona mesmo sem internet' : 'não usa internet'}.</p>
         ${e.aberta && html`<div class="aberta"><p><strong>Há uma rota aberta</strong>, das ${e.aberta.inicio.slice(11, 16)}, com ${plural(e.aberta.total, 'foto', 'fotos')}.</p>
           <div class="lado"><button type="button" class="bt sol" onClick=${() => R.abrirCaptura().then(() => R.comecar(e.aberta))}>Continuar esta rota</button><button type="button" class="bt" onClick=${R.fecharAberta}>Encerrar</button></div></div>`}
         <label class="campo"><span>Veículo</span><input type="text" maxlength="40" autocomplete="off" placeholder="Ex.: caminhão 07" value=${veiculo} onInput=${x => R.ajustar({ veiculo: x.target.value })} /></label>
@@ -72,8 +109,9 @@ function Inicio({ e }) {
         <button type="button" class=${e.aberta ? 'bt grande' : 'bt sol grande'} onClick=${() => R.abrirCaptura()}><${Icone} n="camera" t=${26} />Abrir a câmera</button>
         <button type="button" class="bt grande vazado" onClick=${() => R.abrirCaptura({ simulada: true })}>Testar sem sair de casa</button>
       </section>
+      <${Central} s=${e.envio} />
       <section class="guardadas"><h2>Rotas neste celular</h2>
-        ${guardadas.length ? html`<ul>${guardadas.map(r => html`<${Rota} key=${r.id} r=${r} codigo=${e.codigo} destaque=${r.id === e.recente} />`)}</ul>` : html`<p>Nenhuma ainda. Cada rota encerrada aparece aqui, pronta para levar à central.</p>`}
+        ${guardadas.length ? html`<ul>${guardadas.map(r => html`<${Rota} key=${r.id} r=${r} codigo=${e.codigo} destaque=${r.id === e.recente} central=${e.envio.ligado} />`)}</ul>` : html`<p>Nenhuma ainda. Cada rota encerrada aparece aqui, pronta para levar à central.</p>`}
       </section>
       <section class="chave"><h2>Código das fotos</h2><p class="codigo">${e.codigo}</p>
         <p>As fotos ficam trancadas, porque ainda mostram rostos e placas. Só a central abre, com este código.</p>
@@ -124,6 +162,7 @@ function Captura({ e }) {
       ${e.simulada ? html`<img ref=${foto} alt="Foto pronta no lugar da câmera" />` : html`<video ref=${video} poster=${VAZIO} muted playsinline autoplay></video>`}
       ${!rodando && !e.simulada && !e.erroCamera && html`<div class="horizonte"><span>Deixe o horizonte nesta linha</span></div>`}
       ${e.simulada && html`<p class="etiqueta">Teste com fotos prontas</p>`}
+      ${rodando && e.envio.ligado && html`<p class=${e.envio.falha || e.envio.revogado || e.envio.perdida ? 'sinal espera' : 'sinal'} role="status">Central: ${frase(e.envio).toLowerCase()}</p>`}
       ${e.erroCamera && html`<div class="falha" role="alert"><p>${ERROS[e.erroCamera]}</p>${e.erroCamera === 'negada' && (aparelho.abrirPermissoes ? html`<button type="button" class="bt sol" onClick=${() => aparelho.abrirPermissoes()}>Abrir permissões</button>` : html`<p>Libere a câmera nas configurações do navegador e abra de novo.</p>`)}</div>`}
     </div>
     <div class="controles">
@@ -153,7 +192,7 @@ function Captura({ e }) {
 function App() {
   const e = useEstado();
   return html`${!e.pronta ? html`<p class="abrindo">Abrindo…</p>` : e.tela === 'captura' ? html`<${Captura} e=${e} />` : html`<${Inicio} e=${e} />`}
-    <div class="aviso" role="status">${e.aviso && html`<span>${e.aviso}</span>`}</div>`;
+    <div class=${`aviso ${e.pronta && e.tela === 'captura' ? 'alto' : ''}`} role="status">${e.aviso && html`<span>${e.aviso}</span>`}</div>`;
 }
 
 // Botão voltar do Android: com rota andando, não faz nada; na tela da câmera, volta ao início; no início, sai do app.

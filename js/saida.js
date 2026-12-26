@@ -8,20 +8,28 @@ import { umaFoto } from './guarda.js';
 export const nomeDoArquivo = r => `rota-${r.inicio.slice(0, 16).replace('T', '-').replace(':', 'h')}${r.veiculo ? `-${r.veiculo.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')}` : ''}.zip`;
 
 const texto = o => new TextEncoder().encode(JSON.stringify(o));
+// O envio automático (envio.js) usa estas duas para mandar à central o mesmo fecho que vai no ZIP.
+export const nomeDaFoto = n => `${String(n).padStart(4, '0')}.foto`;
+export function fichaDaFoto(f) { const { dados, rota, ...resto } = f; return { ...resto, arquivo: `fotos/${nomeDaFoto(f.n)}` }; }
+// O caminho da rota trancado: veículo, horas, percurso e a ficha de cada foto. "faltam" são as fotos que não abriram.
+export function fecharRota(rota, chave, fotos, faltam = []) {
+  const { id, veiculo, inicio, fim, metros, distancia, simulada } = rota;
+  return trancar(chave, texto({ veiculo, inicio, fim, metros: Math.round(metros), distancia, simulada, fotos, ...(faltam.length ? { faltam } : {}) }), rotuloDaFoto(id, 0));
+}
 async function* pecas(rota, chave, aoAndar, aoFaltar) {
   const fotos = [], faltam = [];
   for (let n = 1; n <= rota.total; n++) {
     const f = await umaFoto(rota.id, n);
     if (!f) { faltam.push(n); continue; } // uma foto estragada não segura as outras, mas a falta vai anotada
-    const { dados, rota: _, ...resto } = f, arquivo = `fotos/${String(n).padStart(4, '0')}.foto`;
-    fotos.push({ ...resto, arquivo });
-    yield { nome: arquivo, dados: new Uint8Array(dados) };
+    const ficha = fichaDaFoto(f);
+    fotos.push(ficha);
+    yield { nome: ficha.arquivo, dados: new Uint8Array(f.dados) };
     aoAndar(n / rota.total);
   }
   if (!fotos.length) throw new Error('As fotos desta rota não abriram. O arquivo não foi gerado.');
   aoFaltar(faltam.length);
-  const { id, veiculo, inicio, fim, metros, distancia, aparelho, simulada, cofre } = rota;
-  yield { nome: 'rota.trancada', dados: await trancar(chave, texto({ veiculo, inicio, fim, metros: Math.round(metros), distancia, simulada, fotos, ...(faltam.length ? { faltam } : {}) }), rotuloDaFoto(id, 0)) };
+  const { id, aparelho, cofre } = rota;
+  yield { nome: 'rota.trancada', dados: await fecharRota(rota, chave, fotos, faltam) };
   yield { nome: 'rota.json', dados: texto({ formato: 'zeladoria-rota', versao: 1, id, aparelho, total: fotos.length, cofre }) };
 }
 
