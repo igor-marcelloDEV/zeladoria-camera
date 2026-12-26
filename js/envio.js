@@ -138,7 +138,7 @@ export async function ligar(codigo, nome) {
   if (c.length !== 8) return 'O código da central tem 8 letras e números.';
   try {
     // O que já foi gravado é do órgão de antes. Fica anotado, para não ir parar em outro se o aparelho trocar de central.
-    if (mem.ligacao) for (const r of await guarda.listarRotas()) if (!r.orgao) await guarda.mudarRota(r.id, { orgao: mem.ligacao.orgao });
+    if (mem.ligacao) for (const r of await guarda.listarRotas()) if (!r.orgao && !deOutro(r)) await guarda.mudarRota(r.id, { orgao: mem.ligacao.orgao });
     // Aparelho desligado pela central não volta com o mesmo login: entra de novo, como um aparelho novo.
     if (!mem.sessao || mem.perdida || (mem.ligacao && mem.ligacao.revogado)) {
       const { status, j } = await http('/auth/v1/signup', { corpo: {} });
@@ -240,7 +240,8 @@ const pausa = (ms = 0) => new Promise(r => setTimeout(r, ms)); // deixa a tela e
 const FORMATO = 2; // 2: foto borrada (.jpg). A versão antiga do app mandava a foto trancada, que a central não abre mais: o que foi assim sobe de novo
 export const orgaoAtual = () => (mem.ligacao ? mem.ligacao.orgao : undefined);
 // Rota gravada para um órgão nunca vai para outro (regra 3 do CLAUDE.md): espera aqui, e dá para gerar o arquivo dela.
-export const deOutro = r => !!(mem.ligacao && r.orgao && r.orgao !== mem.ligacao.orgao);
+// A versão antiga não anotava o órgão: se a rota já tinha ido para outra ligação, na dúvida ela também espera.
+export const deOutro = r => !!(mem.ligacao && (r.orgao ? r.orgao !== mem.ligacao.orgao : r.destino && r.destino !== mem.ligacao.aparelho));
 const jaForam = r => (r.destino === mem.ligacao.aparelho && r.formato === FORMATO ? r.enviadas || 0 : 0);
 // A rota que está andando vai primeiro, para a central ver ao vivo. Depois as antigas, da mais velha para a mais nova.
 const pendentes = rotas => rotas.filter(r => !r.enviada && !deOutro(r)).sort((a, b) => (a.aberta !== b.aberta ? (a.aberta ? -1 : 1) : a.inicio < b.inicio ? -1 : 1));
@@ -362,7 +363,7 @@ async function jaFechada(r) {
   let la;
   try { la = await rpc('fechar_rota', { rota: r.id, resumo: { conferir: true } }); } catch (e) { if (e.tipo === 'recusado' || e.tipo === 'negado') return false; throw e; }
   if (!la || la.aberta !== false) return false;
-  await concluir(r, la, la.recebidas);
+  await concluir(r, la, Number.isFinite(la.tratadas) ? la.tratadas : la.recebidas); // só conta o que a central consegue abrir
   return true;
 }
 

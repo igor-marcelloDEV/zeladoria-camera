@@ -1,6 +1,6 @@
 // Só na versão de navegador: guarda o app no celular para abrir sem internet.
 // A lista e a versão são preenchidas por ferramentas/montar-camera.mjs.
-const VERSAO = 'camera-b4c31cddfdba', ARQUIVOS = [
+const VERSAO = 'camera-e7fee741bdfc', ARQUIVOS = [
  "./",
  "config.js",
  "css/camera.css",
