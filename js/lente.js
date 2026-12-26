@@ -38,7 +38,10 @@ export function fotografar(fonte) {
   const k = Math.min(1, LADO / Math.max(w, h));
   grande.width = Math.round(w * k); grande.height = Math.round(h * k);
   grande.getContext('2d').drawImage(fonte, 0, 0, grande.width, grande.height);
-  const u = grande.toDataURL('image/jpeg', 0.8), t = atob(u.slice(u.indexOf(',') + 1)), b = new Uint8Array(t.length);
+  return paraJpeg(grande, 0.8);
+}
+export function paraJpeg(c, qualidade) {
+  const u = c.toDataURL('image/jpeg', qualidade), t = atob(u.slice(u.indexOf(',') + 1)), b = new Uint8Array(t.length);
   if (!u.startsWith('data:image/jpeg') || t.length < 200) throw new Error('A foto saiu vazia.');
   for (let i = 0; i < t.length; i++) b[i] = t.charCodeAt(i);
   return b.buffer;

@@ -1,17 +1,19 @@
-// Envio automático para a central: enquanto o caminhão anda, cada foto sobe trancada logo depois de gravada, e a posição vai a cada 10 segundos.
+// Envio automático para a central: enquanto o caminhão anda, cada foto é tratada (pessoas e veículos borrados) e sobe logo depois de gravada, e a posição vai a cada 10 segundos.
 // Nada aqui segura a câmera: a foto primeiro fica guardada no celular (rota.js e guarda.js) e só depois entra nesta fila.
 // Sem sinal, a fila espera e volta sozinha. O que já subiu fica anotado na própria rota ("enviadas"), então nada vai duas vezes.
-// A central recebe as fotos ainda trancadas: quem olha o painel ao vivo vê posição, trilha e contagem, nunca a imagem.
+// A central só recebe a foto tratada. Se o tratamento falhar, a foto espera aqui: nada sai sem borrão.
 import { SERVIDOR } from '../config.js';
 import * as guarda from './guarda.js';
-import { fichaDaFoto, fecharRota, nomeDaFoto } from './saida.js';
+import { fichaDaFoto, fecharRota, fotoTratada, nomeDaFoto } from './saida.js';
 
 const ITEM = 'central'; // onde ficam, na memória do celular, o login do aparelho e a ligação com o órgão
-const PRIMEIRA = 4000, TETO = 300000, TETO_ANDANDO = 30000; // espera entre tentativas quando falha: dobra a cada vez, até o teto
+const PRIMEIRA = 4000, TETO = 300000, TETO_ANDANDO = 30000; // espera entre tentativas quando a central falha: dobra a cada vez, até o teto
+const SEM_REDE = 8000; // sem internet não é culpa da central: tenta sempre neste ritmo, para enviar assim que o sinal voltar, mesmo que o celular não avise
 const DE_NOVO = 300000; // rota que a central recusou só é tentada outra vez depois disto
 const INSISTE = 3; // "sem permissão" com o aparelho ainda ligado costuma ser passageiro: tenta estas vezes na espera curta antes de pôr a rota de lado
 const RELER = [300, 1000, 2500]; // foto que não abriu: espera e tenta ler de novo antes de desistir dela
 const POSICAO = 10000;
+const PERGUNTA = 4000, SEGURA = 10000; // de quanto em quanto tempo pergunta se a central já liberou: na tela de espera, e com rota guardada esperando
 
 // Só https. O endereço local sem https existe para os testes.
 function conferir(s) {
@@ -23,11 +25,14 @@ function conferir(s) {
 }
 const cfg = conferir(SERVIDOR || {});
 
-let cofre = null, mem = { sessao: null, ligacao: null, fechar: [] }, aoMudar = () => {}, aoRota = () => {}, olhar = () => null;
-export let situacao = { configurado: !!cfg, ligado: false, orgao: '', revogado: false, perdida: false, enviando: false, falha: '', recusou: false, pronto: false, feitas: 0, esperando: 0 };
+// "chamada" é quem está usando o aparelho agora: { id, veiculo, motorista, telefone, estado, comecou }. "encerrar" são as que acabaram e a central ainda não sabe.
+// "auto" é o último jeito de liberar que a central informou: no automático, dá para começar sem internet.
+const ZERO = { sessao: null, ligacao: null, fechar: [], chamada: null, encerrar: [], auto: false };
+let cofre = null, mem = { ...ZERO }, aoMudar = () => {}, aoRota = () => {}, olhar = () => null;
+export let situacao = { configurado: !!cfg, ligado: false, orgao: '', revogado: false, perdida: false, enviando: false, falha: '', recusou: false, pronto: false, feitas: 0, esperando: 0, chamada: null, segurando: false, negou: false };
 function publicar(p) {
   const l = mem.ligacao;
-  situacao = { ...situacao, ...p, ligado: !!l, orgao: l ? l.nome : '', revogado: !!(l && l.revogado), perdida: !!mem.perdida };
+  situacao = { ...situacao, ...p, ligado: !!l, orgao: l ? l.nome : '', revogado: !!(l && l.revogado), perdida: !!mem.perdida, chamada: mem.chamada };
   aoMudar(situacao);
 }
 const salvar = () => guarda.gravarItem(ITEM, { servidor: cfg.url, ...mem });
@@ -39,9 +44,11 @@ export function frase(s) {
   if (s.perdida) return 'A ligação com a central se perdeu';
   if (!s.ligado) return '';
   const n = s.esperando, fotos = `${n} ${n === 1 ? 'foto' : 'fotos'} esperando`;
+  if (s.falha === 'tratar') return `Não consegui borrar rostos e placas${n ? `: ${fotos}` : ''}. Tentando de novo`;
   if (s.falha === 'rede') return n ? `Sem internet: ${fotos}` : 'Sem internet: o envio continua quando o sinal voltar';
   if (s.falha) return n ? `A central não respondeu: ${fotos}` : 'A central não respondeu. Tentando de novo';
   if (s.enviando) return n ? `Enviando ${s.feitas + 1} de ${s.feitas + n}` : s.pronto ? 'Tudo enviado' : 'Terminando de enviar';
+  if (s.segurando) return `Esperando a central liberar para enviar${n ? `: ${n} ${n === 1 ? 'foto' : 'fotos'}` : ''}`;
   if (s.recusou) return 'A central não aceitou uma rota. Tentando de novo mais tarde';
   return s.pronto ? 'Tudo enviado' : 'Esperando para enviar';
 }
@@ -55,7 +62,7 @@ async function http(caminho, { corpo, token, prazo = 30000 } = {}) {
   try {
     const r = await fetch(cfg.url + caminho, {
       method: 'POST', cache: 'no-store', credentials: 'omit', referrerPolicy: 'no-referrer', signal: corta.signal,
-      headers: { apikey: cfg.chave, 'Content-Type': binario ? 'application/octet-stream' : 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+      headers: { apikey: cfg.chave, 'Content-Type': binario && !/\.json$/.test(caminho) ? 'image/jpeg' : 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
       body: binario ? corpo : JSON.stringify(corpo || {}),
     });
     const t = await r.text();
@@ -130,15 +137,17 @@ export async function ligar(codigo, nome) {
   const c = String(codigo || '').toUpperCase().replace(/[^0-9A-Z]/g, '');
   if (c.length !== 8) return 'O código da central tem 8 letras e números.';
   try {
+    // O que já foi gravado é do órgão de antes. Fica anotado, para não ir parar em outro se o aparelho trocar de central.
+    if (mem.ligacao) for (const r of await guarda.listarRotas()) if (!r.orgao) await guarda.mudarRota(r.id, { orgao: mem.ligacao.orgao });
     // Aparelho desligado pela central não volta com o mesmo login: entra de novo, como um aparelho novo.
     if (!mem.sessao || mem.perdida || (mem.ligacao && mem.ligacao.revogado)) {
       const { status, j } = await http('/auth/v1/signup', { corpo: {} });
       if (status !== 200 || !j || !j.access_token) return status >= 400 && status < 500 && status !== 429 ? 'A central não está aceitando aparelhos novos. Avise quem cuida do sistema.' : 'A central não respondeu. Tente de novo daqui a pouco.';
-      mem = { sessao: null, ligacao: null, fechar: [] };
+      mem = { ...ZERO };
       await guardarSessao(j);
       publicar({ falha: '', recusou: false, pronto: false, enviando: false, feitas: 0, esperando: 0 });
     }
-    const { status, j } = await chamar('/rest/v1/rpc/ligar_aparelho', { codigo: c, apelido: cofre.id, nome: nome || '', ficha: cofre.ficha });
+    const { status, j } = await chamar('/rest/v1/rpc/ligar_aparelho', { codigo: c, apelido: cofre.id, nome: nome || '', ficha: null });
     if (status === 200 && j && j.aparelho) {
       mem.ligacao = { orgao: j.orgao, nome: j.orgao_nome, aparelho: j.aparelho, revogado: false };
       abertas.clear(); tentadas.clear(); problemas.clear(); negadas.clear();
@@ -151,19 +160,96 @@ export async function ligar(codigo, nome) {
   } catch (e) { return e.tipo === 'rede' ? 'Sem internet. Ligue o Wi-Fi ou os dados do celular e tente de novo.' : 'Não consegui ligar à central. Tente de novo daqui a pouco.'; }
 }
 
+// ---------- Chamada: quem está usando o aparelho ----------
+const dados = ({ id, veiculo, motorista, telefone }) => ({ id, veiculo, motorista, telefone });
+const novoId = () => `c${Array.from(crypto.getRandomValues(new Uint8Array(12)), x => x.toString(16).padStart(2, '0')).join('')}`;
+// O que falta na ficha, ou ''. O servidor confere de novo.
+export function conferirFicha({ veiculo, motorista, telefone }) {
+  if (!String(veiculo || '').trim()) return 'Escreva o veículo. Por exemplo: caminhão 07.';
+  if (String(motorista || '').trim().length < 3) return 'Escreva o nome do motorista.';
+  const n = String(telefone || '').replace(/\D/g, '').length;
+  return n < 10 || n > 13 ? 'Escreva o telefone com DDD.' : '';
+}
+// Manda a ficha para a central (e liga o aparelho antes, se ainda não estiver). Devolve '' se o pedido foi feito, ou a frase que explica por que não.
+export async function pedir({ codigo, ...ficha }) {
+  const falta = conferirFicha(ficha);
+  if (falta) return falta;
+  if (!pode()) { const motivo = await ligar(codigo, ficha.veiculo.trim()); if (motivo) return motivo; }
+  await encerrarChamada();
+  const c = { id: novoId(), veiculo: ficha.veiculo.trim(), motorista: ficha.motorista.trim(), telefone: ficha.telefone.trim(), estado: 'pedindo', comecou: false }; // "pedindo": a central ainda não respondeu nada, e a ficha continua na tela
+  mem.chamada = c; await salvar(); publicar({ negou: false });
+  try { await perguntar(); return ''; } catch (e) {
+    if (mem.chamada !== c) return '';
+    // Sem internet, só começa se a central estava no automático. O pedido sobe junto com as fotos, quando o sinal voltar.
+    if (e.tipo !== 'negado' && e.tipo !== 'recusado' && mem.auto) { mem.chamada = { ...c, estado: 'liberada' }; await salvar(); publicar({}); return ''; }
+    await encerrarChamada(); // o pedido pode ter chegado lá mesmo com a resposta perdida
+    if (e.tipo === 'negado') { await conferirLigacao().catch(() => {}); if (!pode()) return ''; }
+    return e.tipo === 'rede' ? 'Sem internet. A central precisa liberar o aparelho antes de começar.' : e.tipo === 'recusado' && e.message !== 'recusado' ? e.message : 'A central não respondeu. Tente de novo daqui a pouco.';
+  }
+}
+const contarChamada = (c, mais) => rpc('chamada', { p: { ...dados(c), ...mais } }, 10000);
+// Pergunta à central pela chamada de agora. Quem já começou a rota não é interrompido por aqui.
+async function perguntar() {
+  const c = mem.chamada;
+  if (!c) return;
+  const j = await contarChamada(c, { comecou: c.comecou });
+  if (!j || !j.estado) throw falha('ocupado');
+  if (mem.auto !== !!j.auto) mem.auto = !!j.auto;
+  if (mem.chamada && mem.chamada.id === c.id && !mem.chamada.comecou) {
+    if (j.estado === 'recusada' || j.encerrada) { mem.chamada = null; publicar({ negou: j.estado === 'recusada' }); } else mem.chamada = { ...mem.chamada, estado: j.estado };
+  }
+  if (mem.chamada && mem.chamada.id === c.id) mem.chamada = { ...mem.chamada, sabida: true };
+  await salvar(); publicar({});
+  if (mem.chamada && mem.chamada.estado === 'esperando') esperarResposta();
+}
+let pergunta = 0;
+function esperarResposta() {
+  clearTimeout(pergunta);
+  pergunta = setTimeout(() => {
+    if (!pode() || !mem.chamada || mem.chamada.estado !== 'esperando') return;
+    if (document.visibilityState !== 'visible') return; // volta a perguntar quando a tela acender
+    perguntar().then(() => { if (situacao.falha) publicar({ falha: '' }); }, e => { if (e.tipo === 'rede') publicar({ falha: 'rede' }); else if (e.tipo === 'negado') conferirLigacao().catch(() => {}); esperarResposta(); });
+  }, PERGUNTA);
+}
+export const chamadaAtual = () => mem.chamada;
+// A rota começou: a central fica sabendo na próxima conversa.
+// Saiu da câmera sem nenhuma foto: volta a valer o que a central responder, inclusive se ela recusou nesse meio-tempo.
+export async function naoComecou() { if (mem.chamada && mem.chamada.comecou) { mem.chamada = { ...mem.chamada, comecou: false, sabida: false }; await salvar(); publicar({}); } }
+export async function comecouChamada() { if (mem.chamada && !mem.chamada.comecou) { mem.chamada = { ...mem.chamada, comecou: true }; await salvar(); publicar({}); } }
+// Terminou de usar (encerrou a rota, desistiu ou trocou de motorista). Fica anotado e a central é avisada assim que der.
+export async function encerrarChamada() {
+  const c = mem.chamada;
+  clearTimeout(pergunta);
+  if (!c) return;
+  mem.chamada = null; mem.encerrar = [...mem.encerrar, { ...dados(c), comecou: c.comecou }].slice(-200);
+  await salvar(); publicar({}); acordar();
+}
+async function avisarEncerradas() {
+  for (const c of mem.encerrar.slice()) {
+    try { await contarChamada(c, { comecou: c.comecou, encerrada: true }); } catch (e) { if (e.tipo !== 'recusado') throw e; }
+    mem.encerrar = mem.encerrar.filter(x => x.id !== c.id);
+    await salvar();
+  }
+}
+
 // ---------- A fila ----------
 const abertas = new Set(), tentadas = new Set(), problemas = new Map(), negadas = new Map(), fichas = new Map(); // só desta vez que o app abriu: rotas já avisadas ao servidor, rotas cujo aviso pode ter chegado lá, rotas recusadas, recusas seguidas por falta de permissão e fichas das fotos já lidas
-let conferida = false, rodando = false, denovo = false, relogio = 0, espera = 0;
+const seguras = new Set(); // rotas cuja chamada a central ainda não liberou
+let conferida = false, rodando = false, denovo = false, voltou = false, relogio = 0, espera = 0;
 const pausa = (ms = 0) => new Promise(r => setTimeout(r, ms)); // deixa a tela e a câmera trabalharem entre uma foto e outra
-const jaForam = r => (r.destino === mem.ligacao.aparelho ? r.enviadas || 0 : 0);
+const FORMATO = 2; // 2: foto borrada (.jpg). A versão antiga do app mandava a foto trancada, que a central não abre mais: o que foi assim sobe de novo
+export const orgaoAtual = () => (mem.ligacao ? mem.ligacao.orgao : undefined);
+// Rota gravada para um órgão nunca vai para outro (regra 3 do CLAUDE.md): espera aqui, e dá para gerar o arquivo dela.
+export const deOutro = r => !!(mem.ligacao && r.orgao && r.orgao !== mem.ligacao.orgao);
+const jaForam = r => (r.destino === mem.ligacao.aparelho && r.formato === FORMATO ? r.enviadas || 0 : 0);
 // A rota que está andando vai primeiro, para a central ver ao vivo. Depois as antigas, da mais velha para a mais nova.
-const pendentes = rotas => rotas.filter(r => !r.enviada).sort((a, b) => (a.aberta !== b.aberta ? (a.aberta ? -1 : 1) : a.inicio < b.inicio ? -1 : 1));
+const pendentes = rotas => rotas.filter(r => !r.enviada && !deOutro(r)).sort((a, b) => (a.aberta !== b.aberta ? (a.aberta ? -1 : 1) : a.inicio < b.inicio ? -1 : 1));
 // Em dia: nenhuma foto esperando e nenhuma rota encerrada por avisar. A rota que ainda anda não conta como pendência.
 const emDia = rotas => rotas.every(r => r.aberta && jaForam(r) >= r.total);
 const contar = rotas => rotas.reduce((s, r) => s + Math.max(0, r.total - jaForam(r)), 0);
 
 // Tenta agora: ao abrir o app, quando a rede volta, quando a rota começa ou termina.
-export function acordar() { espera = 0; tentar(); } // um motivo novo para tentar: a espera recomeça curta
+export function acordar() { espera = 0; if (rodando) voltou = true; tentar(); } // um motivo novo para tentar: a espera recomeça curta
 function tentar() {
   if (!pode()) return;
   clearTimeout(relogio); relogio = 0;
@@ -183,32 +269,40 @@ async function rodar() {
   rodando = true;
   let erro = null;
   publicar({ enviando: true });
+  voltou = false;
   try { do { denovo = false; await passada(); } while (denovo && pode()); } catch (e) { erro = e; }
   if (erro && erro.tipo === 'negado') try { await conferirLigacao(); } catch (e) { erro = e; }
   rodando = false;
   if (!pode()) { publicar({ enviando: false, falha: '' }); return; }
   if (!erro) {
     espera = 0;
-    publicar({ enviando: false, falha: '', recusou: problemas.size > 0, feitas: situacao.esperando ? situacao.feitas : 0 });
-    if (problemas.size) agendar(DE_NOVO);
+    publicar({ enviando: false, falha: '', recusou: problemas.size > 0, segurando: olhar() ? seguras.has(olhar().rota) : seguras.size > 0, feitas: situacao.esperando ? situacao.feitas : 0 });
+    if (seguras.size) agendar(SEGURA); else if (problemas.size) agendar(DE_NOVO);
     return;
   }
   if (!erro.tipo) console.warn('envio:', erro);
-  espera = Math.min(espera ? espera * 2 : PRIMEIRA, olhar() ? TETO_ANDANDO : TETO);
-  publicar({ enviando: false, falha: erro.tipo === 'rede' ? 'rede' : 'central' });
-  agendar(espera);
+  espera = Math.min(espera ? espera * 2 : PRIMEIRA, erro.tipo === 'rede' ? SEM_REDE : olhar() ? TETO_ANDANDO : TETO);
+  publicar({ enviando: false, falha: erro.tipo === 'rede' || erro.tipo === 'tratar' ? erro.tipo : 'central' });
+  agendar(voltou && erro.tipo === 'rede' ? 200 : espera); // a internet voltou enquanto esta tentativa ainda falhava: não espera
 }
 
 async function passada() {
+  const antes = pendentes(await guarda.listarRotas());
+  publicar({ esperando: contar(antes), pronto: emDia(antes) }); // antes de qualquer conversa: rota recém-encerrada não aparece como "Tudo enviado"
   if (!conferida) { await conferirLigacao(); conferida = true; if (!pode()) return; }
+  seguras.clear();
+  await avisarEncerradas();
+  if (mem.chamada && (!mem.chamada.sabida || mem.chamada.estado === 'esperando')) await perguntar(); // só enquanto a central não respondeu: não pergunta a cada foto
   await avisarApagadas();
   const todas = pendentes(await guarda.listarRotas()), rotas = todas.filter(r => !(Date.now() - problemas.get(r.id) < DE_NOVO));
   publicar({ esperando: contar(rotas), pronto: emDia(todas) });
   for (const r of rotas) {
     try { await enviarRota(r); problemas.delete(r.id); negadas.delete(r.id); } catch (e) {
+      if (e.tipo === 'segura') { seguras.add(r.id); continue; } // a central ainda não liberou esta chamada: as fotos esperam aqui
       // Uma rota que a central não aceita não segura as outras.
       if (e.tipo === 'negado') {
         await conferirLigacao(); if (!pode()) return;
+        if (await jaFechada(r)) { problemas.delete(r.id); negadas.delete(r.id); continue; }
         // O aparelho continua ligado: foi coisa passageira (passe trocado no meio, por exemplo). Tenta logo de novo, na espera curta.
         const vezes = (negadas.get(r.id) || 0) + 1; negadas.set(r.id, vezes); abertas.delete(r.id);
         if (vezes <= INSISTE) throw falha('ocupado', e.status);
@@ -239,24 +333,55 @@ async function lerFoto(id, n) {
     await pausa(RELER[vez]);
   }
 }
+// A foto como pode sair daqui, já borrada. Nulo se ela não abre. Detector com defeito segura a fila: nada vai sem tratamento.
+async function fotoPronta(r, n) {
+  const f = await lerFoto(r.id, n);
+  if (!f) return null;
+  let limpa;
+  try { limpa = await fotoTratada(f, cofre.chave); } catch (e) { console.warn('envio: tratamento:', e.message); throw falha('tratar'); }
+  return limpa ? { ...f, dados: limpa } : null;
+}
 async function mandarFoto(pasta, r, n, f) {
-  const dados = new Uint8Array(f.dados), { em, lat, lng, precisao, rumo, velocidade } = f;
+  const dados = f.dados, { em, lat, lng, precisao, rumo, velocidade } = f;
   await subir(`${pasta}/${nomeDaFoto(n)}`, dados);
   // "total" diz à central quantas fotos o celular já tirou: ela mostra quantas ainda estão esperando aqui.
   await rpc('registrar_foto', { rota: r.id, n, meta: { em, lat, lng, precisao, rumo, velocidade, total: r.total, metros: n === r.total ? Math.round(r.metros) : undefined, terminou: !r.aberta || undefined }, bytes: dados.length });
+}
+
+// A central diz quantas fotos tem. A tela só diz "Já está na central" se forem todas.
+// "guardadaEm" é a confirmação: todas as fotos, já borradas, e a ficha estão no banco. Só com ela a rota pode ser apagada sozinha, um dia depois (rota.js).
+async function concluir(r, la, naCentral) {
+  const inteira = la.tem_fecho === true && la.tratadas >= r.total;
+  await guarda.mudarRota(r.id, { enviada: true, naCentral, ...(inteira ? { guardadaEm: Date.now() } : {}) });
+  fichas.delete(r.id);
+  aoRota();
+}
+// A central negou um arquivo: pode ser que a rota já esteja encerrada lá e a resposta tenha se perdido. Só pergunta, não encerra.
+async function jaFechada(r) {
+  if (r.aberta) return false;
+  let la;
+  try { la = await rpc('fechar_rota', { rota: r.id, resumo: { conferir: true } }); } catch (e) { if (e.tipo === 'recusado' || e.tipo === 'negado') return false; throw e; }
+  if (!la || la.aberta !== false) return false;
+  await concluir(r, la, la.recebidas);
+  return true;
 }
 
 async function enviarRota(rota) {
   const { orgao, aparelho } = mem.ligacao, pasta = `${orgao}/${aparelho}/${rota.id}`;
   let r = rota;
   if (!abertas.has(r.id)) {
+    if (r.chamada) {
+      const atual = !!mem.chamada && mem.chamada.id === r.chamada.id, j = await contarChamada(r.chamada, { comecou: true, encerrada: !atual });
+      if (j && j.estado === 'esperando') throw falha('segura');
+      if (j && j.estado === 'recusada') throw falha('recusado');
+    }
     const { id, veiculo, inicio, fim, metros, distancia, total, simulada } = r;
     // Antes de avisar a central, fica anotado para onde a rota vai: se ela for apagada do celular (ou o app fechar) com o aviso
     // ainda a caminho, "esquecer" sabe que precisa encerrá-la lá. Se o aparelho for ligado de novo como outro, ela recomeça do zero.
     tentadas.add(id);
-    if (r.destino !== aparelho) r = await guarda.mudarRota(id, { destino: aparelho, enviadas: 0, puladas: [], naCentral: undefined });
+    if (r.destino !== aparelho || r.formato !== FORMATO) r = await guarda.mudarRota(id, { destino: aparelho, orgao, formato: FORMATO, enviadas: 0, puladas: [], naCentral: undefined });
     if (!r) return;
-    await rpc('abrir_rota', { r: { id, veiculo, inicio, fim, metros: Math.round(metros), distancia, total, simulada: !!simulada, cofre: r.cofre, terminou: !r.aberta } });
+    await rpc('abrir_rota', { r: { id, veiculo, inicio, fim, metros: Math.round(metros), distancia, total, simulada: !!simulada, terminou: !r.aberta, chamada: r.chamada ? r.chamada.id : undefined } });
     abertas.add(id);
     r = await guarda.mudarRota(id, {}); // a rota pode ter sido apagada enquanto o aviso ia: "esquecer" já deixou o recado para a central
     if (!r) { denovo = true; return; }
@@ -264,7 +389,7 @@ async function enviarRota(rota) {
   const lidas = fichas.get(r.id) || [];
   fichas.set(r.id, lidas);
   while (jaForam(r) < r.total) {
-    const n = jaForam(r) + 1, f = await lerFoto(r.id, n);
+    const n = jaForam(r) + 1, f = await fotoPronta(r, n);
     // Foto que não abre de jeito nenhum fica anotada em "puladas": no fecho ela é tentada mais uma vez e, se não subir, entra em "faltam".
     if (f) { await mandarFoto(pasta, r, n, f); lidas[n] = fichaDaFoto(f); }
     r = await guarda.mudarRota(r.id, f ? { enviadas: n } : { enviadas: n, puladas: [...(r.puladas || []).filter(x => x !== n), n] });
@@ -277,7 +402,7 @@ async function enviarRota(rota) {
 
   // Rota encerrada: última chance para as fotos puladas. A que abrir agora sobe; a que não abrir fica de fora.
   for (const n of (r.puladas || []).slice()) {
-    const f = await lerFoto(r.id, n);
+    const f = await fotoPronta(r, n);
     if (!f) continue;
     await mandarFoto(pasta, r, n, f); lidas[n] = fichaDaFoto(f);
     r = await guarda.mudarRota(r.id, { puladas: (r.puladas || []).filter(x => x !== n) });
@@ -290,12 +415,9 @@ async function enviarRota(rota) {
     if (!ficha && !fora.has(n)) { const f = await lerFoto(r.id, n); ficha = f ? fichaDaFoto(f) : null; if (n % 10 === 0) await pausa(); }
     if (ficha) fotos.push(ficha); else faltam.push(n);
   }
-  if (fotos.length) await subir(`${pasta}/rota.trancada`, await fecharRota(r, cofre.chave, fotos, faltam));
+  if (fotos.length) await subir(`${pasta}/rota.json`, fecharRota(r, fotos, faltam));
   const la = await rpc('fechar_rota', { rota: r.id, resumo: { total: r.total, fim: r.fim, metros: Math.round(r.metros) } });
-  // A central diz quantas fotos tem. A tela só diz "Já está na central" se forem todas.
-  await guarda.mudarRota(r.id, { enviada: true, naCentral: la && Number.isFinite(la.recebidas) ? la.recebidas : r.total - fora.size });
-  fichas.delete(r.id);
-  aoRota();
+  await concluir(r, la || {}, la && Number.isFinite(la.recebidas) ? la.recebidas : r.total - fora.size);
 }
 
 // A rota vai ser apagada do celular. Se a central já sabia dela (ou pode ter ficado sabendo) e ainda não tinha tudo, fica na lista para ser encerrada lá.
@@ -312,7 +434,7 @@ export async function esquecer(r) {
 let mandando = false, ultimo = null;
 export async function mandarPosicao() {
   const o = pode() && olhar();
-  if (!o || mandando) return;
+  if (!o || mandando || seguras.has(o.rota)) return;
   ultimo = o.ponto || ultimo;
   const p = ultimo || {};
   mandando = true;
@@ -330,9 +452,11 @@ export async function preparar(c, { mudou, rotaMudou, olhando } = {}) {
   cofre = c; aoMudar = mudou || aoMudar; aoRota = rotaMudou || aoRota; olhar = olhando || olhar;
   if (!cfg) return;
   const g = await guarda.lerItem(ITEM).catch(() => null);
-  if (g && g.servidor === cfg.url) mem = { sessao: g.sessao || null, ligacao: g.ligacao || null, fechar: g.fechar || [], ...(g.perdida ? { perdida: true } : {}) };
+  if (g && g.servidor === cfg.url) mem = { ...ZERO, sessao: g.sessao || null, ligacao: g.ligacao || null, fechar: g.fechar || [], chamada: g.chamada || null, encerrar: g.encerrar || [], auto: !!g.auto, ...(g.perdida ? { perdida: true } : {}) };
   publicar({});
-  window.addEventListener('online', acordar);
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') acordar(); });
+  const retomar = () => { acordar(); if (mem.chamada && mem.chamada.estado === 'esperando') esperarResposta(); };
+  window.addEventListener('online', retomar);
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') retomar(); });
+  if (mem.chamada && mem.chamada.estado === 'esperando') esperarResposta(); // reaberto na tela de espera, talvez sem sinal
   setInterval(mandarPosicao, POSICAO);
 }

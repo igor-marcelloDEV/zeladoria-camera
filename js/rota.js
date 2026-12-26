@@ -6,12 +6,13 @@ import { lugar } from './cidades.js';
 import { acharCidade } from './mapa.js';
 import { simular } from './simular.js';
 import { gerarArquivo } from './saida.js';
+import { aquecer } from './tratar.js';
 import * as guarda from './guarda.js';
 import * as lente from './lente.js';
 import * as aparelho from './aparelho.js';
 import * as envio from './envio.js';
 
-export let estado = { pronta: false, tela: 'inicio', rotas: [], aberta: null, ajustes: { veiculo: '', distancia: 15 }, codigo: '', rota: null, situacao: 'procurando', pontos: [], ponto: null, lugar: null, mapa: null, ultima: 0, aviso: '', erroCamera: '', erroGps: '', envio: envio.situacao };
+export let estado = { pronta: false, tela: 'inicio', rotas: [], aberta: null, ajustes: { veiculo: '', distancia: 15 }, rota: null, situacao: 'procurando', pontos: [], ponto: null, lugar: null, mapa: null, ultima: 0, aviso: '', erroCamera: '', erroGps: '', envio: envio.situacao };
 const ouvintes = new Set();
 export const observar = f => { ouvintes.add(f); return () => ouvintes.delete(f); };
 export const mudar = p => { estado = { ...estado, ...p }; ouvintes.forEach(f => f()); };
@@ -35,17 +36,33 @@ export async function preparar() {
   let rotas = await guarda.listarRotas();
   for (const r of rotas.filter(x => x.aberta)) if (r.simulada || Date.now() - new Date(r.fim).getTime() > RETOMAR || !r.total) await (r.total ? guarda.mudarRota(r.id, { aberta: false }) : descartar(r));
   rotas = await guarda.listarRotas();
-  mudar({ pronta: true, ajustes, codigo: cofre.codigo, rotas, aberta: rotas.find(r => r.aberta && !r.simulada) || null });
+  mudar({ pronta: true, ajustes, rotas, aberta: rotas.find(r => r.aberta && !r.simulada) || null });
+  // O app fechou depois de começar e não sobrou rota para continuar: aquela chamada acabou.
+  const c = envio.chamadaAtual();
+  if (c && c.comecou && !estado.aberta) await envio.encerrarChamada();
   envio.acordar();
+  const limpar = () => limparEnviadas().catch(e => console.warn('limpeza:', e.message));
+  limpar(); setInterval(limpar, 600000);
+  aquecer().catch(e => console.warn('detector:', e.message));
 }
 // Apaga do celular e, se a central já sabia da rota, deixa anotado para avisar que ela acabou.
+const UM_DIA = 864e5;
+// O que já chegou ao banco não é apagado pela pessoa: some sozinho um dia depois de a central confirmar que recebeu tudo.
+export const noBanco = r => !!r.guardadaEm || (!r.enviada && !!r.enviadas && !envio.deOutro(r));
+async function limparEnviadas() {
+  const velhas = (await guarda.listarRotas()).filter(r => !r.aberta && r.guardadaEm && Date.now() - r.guardadaEm >= UM_DIA);
+  for (const r of velhas) await guarda.apagarRota(r.id);
+  if (velhas.length) await recarregar();
+}
 async function descartar(r) { await envio.esquecer(r).catch(() => {}); await guarda.apagarRota(r.id); }
-export const ligarCentral = codigo => envio.ligar(codigo, estado.ajustes.veiculo.trim());
+// O veículo fica lembrado para a próxima vez. Nome e telefone, não: o próximo motorista pode ser outro.
+export async function pedirLiberacao(ficha) { const motivo = await envio.pedir(ficha); if (!motivo) ajustar({ veiculo: ficha.veiculo.trim() }); return motivo; }
+export const largar = () => envio.encerrarChamada();
 const recarregar = async () => { const rotas = await guarda.listarRotas(); mudar({ rotas, aberta: rotas.find(r => r.aberta && !r.simulada) || null }); };
 export function ajustar(p) { const ajustes = { ...estado.ajustes, ...p }; mudar({ ajustes }); guarda.gravarItem('ajustes', ajustes); }
-export async function fecharAberta() { if (estado.aberta) await guarda.mudarRota(estado.aberta.id, { aberta: false }); await recarregar(); envio.acordar(); }
+export async function fecharAberta() { if (estado.aberta) await guarda.mudarRota(estado.aberta.id, { aberta: false }); await recarregar(); await envio.encerrarChamada(); envio.acordar(); }
 export const gerar = (rota, aoAndar) => gerarArquivo(rota, cofre.chave, aoAndar);
-export async function apagar(id) { const r = estado.rotas.find(x => x.id === id); if (r) await descartar(r); else await guarda.apagarRota(id); await recarregar(); envio.acordar(); }
+export async function apagar(id) { const r = (await guarda.listarRotas()).find(x => x.id === id); if (r && noBanco(r)) { await recarregar(); avisar('Esta rota já está na central e não pode ser apagada.'); return; } if (r) await descartar(r); else await guarda.apagarRota(id); await recarregar(); envio.acordar(); }
 export async function exportada(id) { await guarda.mudarRota(id, { exportadaEm: horaLocal() }); await recarregar(); }
 
 // ---------- Câmera e GPS ----------
@@ -154,11 +171,15 @@ export const metrosAgora = () => cap.metros;
 
 // ---------- Rota ----------
 const novaRota = () => {
-  const inicio = horaLocal(), { veiculo, distancia } = estado.ajustes;
-  return { id: `r${inicio.replace(/\D/g, '')}-${novoCodigo().slice(0, 4).toLowerCase()}`, inicio, fim: inicio, veiculo: veiculo.trim(), distancia, aparelho: cofre.id, simulada: estado.simulada, cofre: cofre.ficha, metros: 0, total: 0, bytes: 0, aberta: true };
+  const inicio = horaLocal(), { distancia } = estado.ajustes, c = envio.chamadaAtual(), veiculo = c ? c.veiculo : estado.ajustes.veiculo;
+  return { id: `r${inicio.replace(/\D/g, '')}-${novoCodigo().slice(0, 4).toLowerCase()}`, inicio, fim: inicio, veiculo: veiculo.trim(), distancia, aparelho: cofre.id, orgao: envio.orgaoAtual(), simulada: estado.simulada, metros: 0, total: 0, bytes: 0, aberta: true, ...(c ? { chamada: { id: c.id, veiculo: c.veiculo, motorista: c.motorista, telefone: c.telefone } } : {}) };
 };
 export async function comecar(continuar) {
-  if (!continuar) await fecharAberta();
+  // Com central, só começa quem foi liberado. A tela já não mostra o botão; isto é para o caso de a resposta mudar no meio.
+  const c = envio.chamadaAtual();
+  if (!continuar && envio.situacao.configurado && !(c && c.estado === 'liberada')) { avisar('A central ainda não liberou este aparelho.'); return; }
+  if (!continuar && estado.aberta) { await guarda.mudarRota(estado.aberta.id, { aberta: false }); await recarregar(); }
+  await envio.comecouChamada();
   const rota = continuar || await guarda.criarRota(novaRota());
   cap = { ...cap, metros: rota.metros, foto: null };
   const pontos = [];
@@ -207,6 +228,9 @@ export async function sair() {
   const { rota } = estado;
   if (rota) await (rota.total ? guarda.mudarRota(rota.id, { aberta: false }) : descartar(rota));
   await recarregar();
+  // Encerrou a rota: a chamada acaba junto. Saiu sem nenhuma foto: ela continua valendo, para tentar de novo.
+  const c = envio.chamadaAtual();
+  if (rota && c && estado.rotas.some(r => r.chamada && r.chamada.id === c.id)) await envio.encerrarChamada(); else if (rota) await envio.naoComecou();
   mudar({ tela: 'inicio', rota: null, recente: rota && rota.total ? rota.id : null });
   envio.acordar();
 }

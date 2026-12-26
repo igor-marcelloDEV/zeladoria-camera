@@ -1,6 +1,6 @@
 // Só na versão de navegador: guarda o app no celular para abrir sem internet.
 // A lista e a versão são preenchidas por ferramentas/montar-camera.mjs.
-const VERSAO = 'camera-3028d12d4c7f', ARQUIVOS = [
+const VERSAO = 'camera-b4c31cddfdba', ARQUIVOS = [
  "./",
  "config.js",
  "css/camera.css",
@@ -9,6 +9,10 @@ const VERSAO = 'camera-3028d12d4c7f', ARQUIVOS = [
  "fontes/barlow-700.woff2",
  "fontes/barlow-semi-600.woff2",
  "fontes/barlow-semi-700.woff2",
+ "ia/LICENCA-YOLOX.txt",
+ "ia/achar.js",
+ "ia/ort.wasm.min.js",
+ "ia/yolox_nano.onnx",
  "icones/icone-180.png",
  "icones/icone-192.png",
  "icones/icone-512.png",
@@ -46,6 +50,7 @@ const VERSAO = 'camera-3028d12d4c7f', ARQUIVOS = [
  "js/rota.js",
  "js/saida.js",
  "js/simular.js",
+ "js/tratar.js",
  "manifest.webmanifest",
  "mapas/lista.json",
  "mapas/varzea-grande-mt.json",
@@ -59,8 +64,8 @@ self.addEventListener('fetch', e => {
   // O que vai para a central (outro endereço) passa direto para a rede: nada disso é guardado nem respondido daqui.
   if (e.request.method !== 'GET' || u.origin !== location.origin) return;
   e.respondWith(caches.match(e.request, { ignoreSearch: true }).then(r => r || fetch(e.request).then(n => {
-    // Mapas de outras cidades entram na memória na primeira vez que são usados.
-    if (n.ok && u.pathname.includes('/mapas/')) { const copia = n.clone(); caches.open(VERSAO).then(c => c.put(e.request, copia)); }
+    // Mapas de outras cidades e o motor do detector (são dois, e cada celular usa um) entram na memória na primeira vez que são usados.
+    if (n.ok && (u.pathname.includes('/mapas/') || u.pathname.includes('/ia/'))) { const copia = n.clone(); caches.open(VERSAO).then(c => c.put(e.request, copia)); }
     return n;
   })));
 });

@@ -50,7 +50,7 @@ h1{font-size:33px}
 h2{font-size:23px}
 .comecar>p{color:var(--suave)}
 .campo{display:grid;gap:6px;font-weight:600}
-input[type=text]{width:100%;min-height:54px;padding:10px 14px;border:2px solid var(--linha);border-radius:10px;background:var(--folha);font-weight:400}
+input[type=text],input[type=tel]{width:100%;min-height:54px;padding:10px 14px;border:2px solid var(--linha);border-radius:10px;background:var(--folha);font-weight:400}
 legend{font-weight:600;padding:0 0 6px}
 .opcoes{display:grid;grid-template-columns:repeat(4,1fr);border:2px solid var(--linha);border-radius:10px;background:var(--folha);overflow:hidden}
 .opcoes label{position:relative;display:grid}
@@ -60,7 +60,7 @@ legend{font-weight:600;padding:0 0 6px}
 .opcoes input:checked+span{background:var(--azulForte);color:#fff}
 .opcoes input:focus+span{box-shadow:inset 0 0 0 3px var(--amarelo)}
 .aberta{background:var(--claro);border-radius:12px;padding:14px;display:grid;gap:12px}
-.guardadas>p,.chave>p{color:var(--suave)}
+.guardadas>p{color:var(--suave)}
 .guardadas ul{display:grid;gap:12px}
 .rota{background:var(--folha);border:1px solid var(--linha);border-radius:12px;padding:15px;display:grid;gap:11px}
 .rota.nova{border:2px solid var(--azul)}
@@ -73,13 +73,18 @@ legend{font-weight:600;padding:0 0 6px}
 .central>p{color:var(--suave)}
 .central>p.ruim{color:var(--ruim)}
 .central .bt{justify-self:start}
-.central input.codigo{font-size:22px;font-weight:600;text-transform:uppercase;max-width:440px}
+.ficha,.espera-central{display:grid;gap:14px}
+.ficha>p,.espera-central>p{color:var(--suave)}
+.ficha>p.ruim{color:var(--ruim);font-weight:600}
+.ficha .lido{background:var(--claro);border-left:6px solid var(--bom);border-radius:10px;padding:12px 15px;color:var(--texto)}
+.campo small,.ficha .miudo{font-size:15px;font-weight:400;color:var(--suave)}
+.espera-central .quem{background:var(--claro);border-left:6px solid var(--amarelo);border-radius:10px;padding:12px 15px;color:var(--texto);overflow-wrap:anywhere}
+.liberado{background:var(--claro);border-left:6px solid var(--bom);border-radius:10px;padding:12px 15px;display:grid;gap:10px;justify-items:start;overflow-wrap:anywhere}
+input.codigo{font-size:22px;font-weight:600;text-transform:uppercase;max-width:440px}
 .ligacao{background:var(--claro);border-left:6px solid var(--bom);border-radius:10px;padding:12px 15px;display:grid;gap:3px}
 .ligacao.espera{border-left-color:var(--amarelo)}
 .ligacao.parou{border-left-color:var(--ruim)}
 .ligacao .envio{font-size:20px}
-.chave p.codigo{font-size:32px;color:var(--texto)}
-.chave .bt{justify-self:start}
 @media(min-width:760px){main{grid-template-columns:minmax(0,1fr) minmax(0,1fr);grid-template-rows:auto auto 1fr;gap:26px 44px;padding-top:32px}.comecar{grid-row:1/4}h1{font-size:40px}.bt.grande{max-width:440px}}
 
 /* Câmera */
